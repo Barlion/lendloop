@@ -9,7 +9,11 @@
  */
 
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_availability from "../lib/availability.js";
+import type * as lib_dates from "../lib/dates.js";
 import type * as listings from "../listings.js";
+import type * as publicListings from "../publicListings.js";
+import type * as requests from "../requests.js";
 import type * as users from "../users.js";
 
 import type {
@@ -20,7 +24,11 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   "lib/auth": typeof lib_auth;
+  "lib/availability": typeof lib_availability;
+  "lib/dates": typeof lib_dates;
   listings: typeof listings;
+  publicListings: typeof publicListings;
+  requests: typeof requests;
   users: typeof users;
 }>;
 

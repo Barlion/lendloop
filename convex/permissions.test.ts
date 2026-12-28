@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
+import { todayUtcMidnightInNairobi } from "./lib/dates";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -84,5 +85,120 @@ describe("listing permissions", () => {
       .withIndex("by_token", (q) => q.eq("tokenIdentifier", "clerk|new-user"))
       .unique());
     expect(created?.role).toBe("user");
+  });
+
+  it("returns only available public listings with minimal fields", async () => {
+    const t = convexTest(schema, modules);
+    const today = todayUtcMidnightInNairobi();
+    const ids = await t.run(async (ctx) => {
+      const ownerId = await ctx.db.insert("users", {
+        tokenIdentifier: "clerk|public-owner",
+        name: "Private Owner Name",
+        email: "owner@example.test",
+        role: "user",
+        trustedLender: false,
+      });
+      const borrowerId = await ctx.db.insert("users", {
+        tokenIdentifier: "clerk|public-borrower",
+        name: "Borrower",
+        role: "user",
+        trustedLender: false,
+      });
+      const availableId = await ctx.db.insert("listings", {
+        ownerId,
+        ...listingInput,
+        removed: false,
+      });
+      const futureId = await ctx.db.insert("listings", {
+        ownerId,
+        ...listingInput,
+        name: "Future booking",
+        removed: false,
+      });
+      const activeId = await ctx.db.insert("listings", {
+        ownerId,
+        ...listingInput,
+        name: "Started booking",
+        removed: false,
+      });
+      const overdueId = await ctx.db.insert("listings", {
+        ownerId,
+        ...listingInput,
+        name: "Overdue booking",
+        removed: false,
+      });
+      const returnedId = await ctx.db.insert("listings", {
+        ownerId,
+        ...listingInput,
+        name: "Returned booking",
+        removed: false,
+      });
+      await ctx.db.insert("requests", {
+        listingId: futureId,
+        ownerId,
+        borrowerId,
+        startDate: today + 86_400_000,
+        endDate: today + 2 * 86_400_000,
+        status: "approved",
+      });
+      await ctx.db.insert("requests", {
+        listingId: activeId,
+        ownerId,
+        borrowerId,
+        startDate: today,
+        endDate: today + 86_400_000,
+        status: "approved",
+      });
+      await ctx.db.insert("requests", {
+        listingId: overdueId,
+        ownerId,
+        borrowerId,
+        startDate: today - 3 * 86_400_000,
+        endDate: today - 86_400_000,
+        status: "approved",
+      });
+      await ctx.db.insert("requests", {
+        listingId: returnedId,
+        ownerId,
+        borrowerId,
+        startDate: today - 3 * 86_400_000,
+        endDate: today - 86_400_000,
+        status: "returned",
+      });
+      return { availableId, futureId, activeId, overdueId, returnedId };
+    });
+
+    const publicRows = await t.action(api.listings.publicList, {});
+    expect(publicRows.map((listing) => listing.id)).toEqual([
+      ids.availableId,
+      ids.futureId,
+      ids.returnedId,
+    ]);
+    expect(publicRows[0]).toEqual({
+      id: ids.availableId,
+      name: listingInput.name,
+      category: listingInput.category,
+    });
+    expect(publicRows[0]).not.toHaveProperty("ownerId");
+    expect(publicRows[0]).not.toHaveProperty("condition");
+    expect(publicRows[0]).not.toHaveProperty("description");
+  });
+
+  it("returns availability in browse and limits myListings to the signed-in owner", async () => {
+    const t = convexTest(schema, modules);
+    const { ownerId, listingId } = await seedListing(t);
+    const owner = t.withIdentity({ name: "Owner", tokenIdentifier: "clerk|owner" });
+    const other = t.withIdentity({ name: "Other", tokenIdentifier: "clerk|other" });
+    await owner.mutation(api.users.store, {});
+    await other.mutation(api.users.store, {});
+
+    const browseRows = await owner.query(api.listings.browse, { today: Date.UTC(2027, 0, 10) });
+    const mine = await owner.query(api.listings.myListings, { today: Date.UTC(2027, 0, 10) });
+    const others = await other.query(api.listings.myListings, { today: Date.UTC(2027, 0, 10) });
+
+    expect(browseRows.find((listing) => listing.id === listingId)?.available).toBe(true);
+    expect(mine).toMatchObject([{ id: listingId, available: true }]);
+    expect(others).toEqual([]);
+    expect(ownerId).toBeTruthy();
   });
 });

@@ -1,9 +1,13 @@
-import { mutation } from "./_generated/server";
-import { ConvexError } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { requireUser } from "./lib/auth";
+
+const role = v.union(v.literal("admin"), v.literal("user"));
 
 // Call once after sign-in. Takes no args, so a client can't pick its own role.
 export const store = mutation({
   args: {},
+  returns: v.id("users"),
   handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new ConvexError("Not signed in");
@@ -19,5 +23,14 @@ export const store = mutation({
       role: "user", // promote your first admin from the Convex dashboard
       trustedLender: false,
     });
+  },
+});
+
+export const me = query({
+  args: {},
+  returns: v.object({ role }),
+  handler: async (ctx) => {
+    const user = await requireUser(ctx);
+    return { role: user.role };
   },
 });

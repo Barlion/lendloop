@@ -1,6 +1,8 @@
 "use client";
 
 import { Show, SignInButton, UserButton } from "@clerk/nextjs";
+import Link from "next/link";
+import { PublicToolList } from "@/app/tool-list";
 
 export default function HomePage() {
   return (
@@ -16,10 +18,14 @@ export default function HomePage() {
         </Show>
         <Show when="signed-in">
           <div className="signed-in">
-            <p>You’re signed in. Tool listings are coming next.</p>
-            <UserButton />
+            <p>You’re signed in. Find a tool or manage your listings.</p>
+            <div className="actions-row">
+              <Link className="signin" href="/tools">Open the lending board</Link>
+              <UserButton />
+            </div>
           </div>
         </Show>
+        <PublicToolList />
       </section>
     </main>
   );
