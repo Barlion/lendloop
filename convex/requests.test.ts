@@ -14,18 +14,21 @@ async function seedScenario(t: ReturnType<typeof convexTest>) {
     const ownerId = await ctx.db.insert("users", {
       tokenIdentifier: "clerk|loan-owner",
       name: "Loan Owner",
+      email: "owner@example.test",
       role: "user",
       trustedLender: false,
     });
     const borrowerId = await ctx.db.insert("users", {
       tokenIdentifier: "clerk|loan-borrower",
       name: "Loan Borrower",
+      email: "borrower@example.test",
       role: "user",
       trustedLender: false,
     });
     const otherId = await ctx.db.insert("users", {
       tokenIdentifier: "clerk|loan-other",
       name: "Other Neighbour",
+      email: "other@example.test",
       role: "user",
       trustedLender: false,
     });
@@ -45,6 +48,12 @@ async function seedScenario(t: ReturnType<typeof convexTest>) {
     });
     return { ownerId, borrowerId, otherId, adminId, listingId };
   });
+}
+
+async function eventsFor(t: ReturnType<typeof convexTest>, requestId: Id<"requests">) {
+  return t.run((ctx) => ctx.db
+    .query("automationEvents")
+    .collect().then((rows) => rows.filter((row) => row.requestId === requestId)));
 }
 
 async function seedRequest(
@@ -128,6 +137,14 @@ describe("loan requests and permissions", () => {
       endDate: today + day,
       status: "pending",
     });
+    await expect(eventsFor(t, requestId)).resolves.toMatchObject([{
+      eventType: "request_created",
+      recipientEmail: "owner@example.test",
+      toolName: "Cordless drill",
+      startDate: today,
+      endDate: today + day,
+      status: "pending",
+    }]);
     await expect(borrower.mutation(api.requests.create, {
       listingId,
       startDate: today,
@@ -136,6 +153,74 @@ describe("loan requests and permissions", () => {
       borrowerId,
       status: "approved",
     } as never)).rejects.toThrow();
+  });
+
+  it("writes approved, declined, and returned events for the borrower in each status mutation", async () => {
+    const t = convexTest(schema, modules);
+    const { listingId, ownerId, borrowerId } = await seedScenario(t);
+    const owner = as(t, "clerk|loan-owner");
+    const today = todayUtcMidnightInNairobi();
+    const approvedId = await seedRequest(t, {
+      listingId,
+      ownerId,
+      borrowerId,
+      startDate: today + day,
+      endDate: today + 2 * day,
+      status: "pending",
+    });
+    const declinedId = await seedRequest(t, {
+      listingId,
+      ownerId,
+      borrowerId,
+      startDate: today + 4 * day,
+      endDate: today + 5 * day,
+      status: "pending",
+    });
+
+    await owner.mutation(api.requests.approve, { requestId: approvedId });
+    await owner.mutation(api.requests.decline, { requestId: declinedId });
+    await owner.mutation(api.requests.markReturned, { requestId: approvedId });
+
+    await expect(eventsFor(t, approvedId)).resolves.toMatchObject([
+      { eventType: "approved", recipientEmail: "borrower@example.test", toolName: "Cordless drill" },
+      { eventType: "returned", recipientEmail: "borrower@example.test", toolName: "Cordless drill" },
+    ]);
+    await expect(eventsFor(t, declinedId)).resolves.toMatchObject([
+      { eventType: "declined", recipientEmail: "borrower@example.test", toolName: "Cordless drill" },
+    ]);
+  });
+
+  it("writes declined notifications for borrowers when a listing removal declines pending requests", async () => {
+    const t = convexTest(schema, modules);
+    const { listingId, ownerId, borrowerId, otherId } = await seedScenario(t);
+    const owner = as(t, "clerk|loan-owner");
+    const today = todayUtcMidnightInNairobi();
+    const firstRequestId = await seedRequest(t, {
+      listingId,
+      ownerId,
+      borrowerId,
+      startDate: today + day,
+      endDate: today + 2 * day,
+      status: "pending",
+    });
+    const secondRequestId = await seedRequest(t, {
+      listingId,
+      ownerId,
+      borrowerId: otherId,
+      startDate: today + 3 * day,
+      endDate: today + 4 * day,
+      status: "pending",
+    });
+
+    await owner.mutation(api.listings.remove, { id: listingId });
+
+    await expect(eventsFor(t, firstRequestId)).resolves.toMatchObject([{
+      eventType: "declined",
+      recipientEmail: "borrower@example.test",
+      toolName: "Cordless drill",
+    }]);
+    const secondEvents = await eventsFor(t, secondRequestId);
+    expect(secondEvents).toMatchObject([{ eventType: "declined", recipientEmail: "other@example.test" }]);
   });
 
   it("blocks approved overlaps but allows a non-overlapping future booking", async () => {

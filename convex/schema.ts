@@ -42,10 +42,39 @@ export default defineSchema({
     .index("by_listing_status", ["listingId", "status"])
     .index("by_status_end", ["status", "endDate"]),
 
-  // key = `${requestId}:${yyyy-mm-dd}` makes reminder write-backs idempotent
+  automationEvents: defineTable({
+    requestId: v.id("requests"),
+    eventType: v.union(
+      v.literal("request_created"),
+      v.literal("approved"),
+      v.literal("declined"),
+      v.literal("returned"),
+    ),
+    recipientEmail: v.optional(v.string()),
+    toolName: v.string(),
+    startDate: v.number(),
+    endDate: v.number(),
+    status: v.union(
+      v.literal("pending"), v.literal("sending"),
+      v.literal("sent"), v.literal("failed"),
+    ),
+    attempts: v.number(),
+    notificationClaimedAt: v.optional(v.number()),
+    createdAt: v.number(),
+    sentAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+  })
+    .index("by_status", ["status"])
+    .index("by_request", ["requestId"]),
+
+  // key = `${requestId}:${yyyy-mm-dd}` is claimed before the reminder is sent.
   reminders: defineTable({
     requestId: v.id("requests"),
     key: v.string(),
-    sentAt: v.number(),
+    date: v.string(),
+    status: v.union(v.literal("claimed"), v.literal("sent"), v.literal("failed")),
+    claimedAt: v.number(),
+    sentAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
   }).index("by_key", ["key"]).index("by_request", ["requestId"]),
 });

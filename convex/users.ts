@@ -15,7 +15,10 @@ export const store = mutation({
       .query("users")
       .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
       .unique();
-    if (existing) return existing._id;
+    if (existing) {
+      if (identity.email && identity.email !== existing.email) await ctx.db.patch(existing._id, { email: identity.email });
+      return existing._id;
+    }
     return ctx.db.insert("users", {
       tokenIdentifier: identity.tokenIdentifier,
       name: identity.name ?? "Neighbour",

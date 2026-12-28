@@ -1,0 +1,221 @@
+{
+  "name": "LendLoop - Request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop/request-notification",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      },
+      "id": "6c6a328d-89ed-440a-b448-0da57c331db2",
+      "name": "Request event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [0, 0],
+      "webhookId": "lendloop-request-notification"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst raw = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst timestamp = String(item.json.headers?.['x-lendloop-timestamp'] ?? '');\nconst supplied = String(item.json.headers?.['x-lendloop-signature'] ?? '').replace(/^sha256=/, '');\nconst now = Date.now();\nlet valid = /^\\d{13}$/.test(timestamp) && now - Number(timestamp) <= 300000 && Number(timestamp) - now <= 300000 && /^[0-9a-f]{64}$/i.test(supplied);\nif (valid) {\n  const expected = crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(raw).digest();\n  const actual = Buffer.from(supplied, 'hex');\n  valid = actual.length === expected.length && crypto.timingSafeEqual(actual, expected);\n}\nlet payload = null;\nif (valid) { try { payload = JSON.parse(raw.toString('utf8')); } catch { valid = false; } }\nif (valid && (!payload || !['request_created', 'approved', 'declined', 'returned'].includes(payload.type) || typeof payload.eventId !== 'string' || typeof payload.recipientEmail !== 'string' || typeof payload.toolName !== 'string' || !Number.isSafeInteger(payload.startDate) || !Number.isSafeInteger(payload.endDate))) valid = false;\nreturn [{ json: { valid, payload } }];"
+      },
+      "id": "75b22b06-bc3f-4c5a-8398-bd67650151c1",
+      "name": "Verify exact raw request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $json.valid }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "063e7fef-5e8b-4a34-9c8b-f45b30599dae",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst payload = $('Verify exact raw request').first().json.payload;\nconst rawBody = JSON.stringify({ eventId: payload.eventId });\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(rawBody, 'utf8').digest('hex');\nreturn [{ json: { url: $env.LENDLOOP_CONVEX_SITE_URL + '/automation/request-notification/claim', rawBody, timestamp, signature } }];"
+      },
+      "id": "9046021b-12d7-4d91-8cf4-05fb0c53fe29",
+      "name": "Sign notification claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, -100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [
+          { "name": "content-type", "value": "application/json" },
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": { "response": { "response": { "responseFormat": "text", "includeResponseHeadersAndStatus": true } } }
+      },
+      "id": "a8cc2aab-501b-401a-b547-f02c2f8ff78a",
+      "name": "Claim event in Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [880, -100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst response = $input.first().json;\nconst body = String(response.body ?? '');\nconst headers = response.headers ?? {};\nconst timestamp = String(headers['x-lendloop-timestamp'] ?? '');\nconst signature = String(headers['x-lendloop-signature'] ?? '').replace(/^sha256=/, '');\nconst now = Date.now();\nlet valid = Number(response.statusCode) === 200 && /^\\d{13}$/.test(timestamp) && now - Number(timestamp) <= 300000 && Number(timestamp) - now <= 300000 && /^[0-9a-f]{64}$/i.test(signature);\nif (valid) { const expected = crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(body, 'utf8').digest(); const actual = Buffer.from(signature, 'hex'); valid = actual.length === expected.length && crypto.timingSafeEqual(actual, expected); }\nlet claimed = false;\nif (valid) { try { claimed = JSON.parse(body).claimed === true; } catch { valid = false; } }\nreturn [{ json: { valid, claimed } }];"
+      },
+      "id": "4ce9a140-aac1-4f7f-b97b-c0fbbbe46f80",
+      "name": "Verify signed claim response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $json.valid }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "301585ba-a881-48dd-85e8-cd497e8f2d45",
+      "name": "Claim response valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1320, -100]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $json.claimed }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3c27d18a-4f1a-4945-b7a2-a79beed2e4b8",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1540, -100]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const event = $('Verify exact raw request').first().json.payload;\nconsole.log(JSON.stringify({ notification: 'mock', eventType: event.type, eventId: event.eventId, recipientEmail: event.recipientEmail, toolName: event.toolName, startDate: event.startDate, endDate: event.endDate }));\nreturn [{ json: { accepted: true, duplicate: false } }];"
+      },
+      "id": "e0c9b8eb-9e5f-46ca-9fe3-fac639c1a388",
+      "name": "Mock request notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, -180]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst result = $input.first().json;\nconst rawBody = JSON.stringify(result);\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(rawBody, 'utf8').digest('hex');\nreturn [{ json: { rawBody, timestamp, signature } }];"
+      },
+      "id": "8c096f0d-ff9b-456c-9326-75bacdf70886",
+      "name": "Sign n8n response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, -180]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.rawBody }}",
+        "options": { "responseHeaders": { "entries": [
+          { "name": "content-type", "value": "application/json" },
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] } }
+      },
+      "id": "455f7cbc-49a8-46db-8fab-14df421d741b",
+      "name": "Respond accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [2200, -180]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst rawBody = JSON.stringify({ accepted: true, duplicate: true });\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(rawBody, 'utf8').digest('hex');\nreturn [{ json: { rawBody, timestamp, signature } }];"
+      },
+      "id": "d5fc0fc9-13bd-44a7-aa9c-6df62ab17b9f",
+      "name": "Sign duplicate response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.rawBody }}",
+        "options": { "responseHeaders": { "entries": [
+          { "name": "content-type", "value": "application/json" },
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] } }
+      },
+      "id": "923c6c03-03da-4538-bd60-c62964a0a1fe",
+      "name": "Respond duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [1980, 0]
+    },
+    {
+      "parameters": { "respondWith": "text", "responseBody": "Invalid or stale signature", "options": { "responseCode": 401 } },
+      "id": "022b7c0b-1ed5-48ab-8f75-2f3414ca7a4f",
+      "name": "Reject bad signature",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [660, 100]
+    },
+    {
+      "parameters": { "respondWith": "text", "responseBody": "Invalid Convex claim response", "options": { "responseCode": 502 } },
+      "id": "4d1efbab-0ec4-4839-9665-5cf8a65cbe4a",
+      "name": "Reject invalid claim response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [1540, 100]
+    }
+  ],
+  "connections": {
+    "Request event webhook": { "main": [[{ "node": "Verify exact raw request", "type": "main", "index": 0 }]] },
+    "Verify exact raw request": { "main": [[{ "node": "Signature valid?", "type": "main", "index": 0 }]] },
+    "Signature valid?": { "main": [[{ "node": "Sign notification claim", "type": "main", "index": 0 }], [{ "node": "Reject bad signature", "type": "main", "index": 0 }]] },
+    "Sign notification claim": { "main": [[{ "node": "Claim event in Convex", "type": "main", "index": 0 }]] },
+    "Claim event in Convex": { "main": [[{ "node": "Verify signed claim response", "type": "main", "index": 0 }]] },
+    "Verify signed claim response": { "main": [[{ "node": "Claim response valid?", "type": "main", "index": 0 }]] },
+    "Claim response valid?": { "main": [[{ "node": "First delivery?", "type": "main", "index": 0 }], [{ "node": "Reject invalid claim response", "type": "main", "index": 0 }]] },
+    "First delivery?": { "main": [[{ "node": "Mock request notification", "type": "main", "index": 0 }], [{ "node": "Sign duplicate response", "type": "main", "index": 0 }]] },
+    "Mock request notification": { "main": [[{ "node": "Sign n8n response", "type": "main", "index": 0 }]] },
+    "Sign n8n response": { "main": [[{ "node": "Respond accepted", "type": "main", "index": 0 }]] },
+    "Sign duplicate response": { "main": [[{ "node": "Respond duplicate", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "errorWorkflow": "lendloop-error-handler" },
+  "active": false,
+  "versionId": "c2bc2fb9-06b6-4d46-a78f-025938c50808",
+  "id": "lendloop-request-notification",
+  "tags": []
+}

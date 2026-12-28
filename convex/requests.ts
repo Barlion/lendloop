@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { writeNotificationEvent } from "./lib/automationEvents";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
@@ -129,7 +130,7 @@ export const create = mutation({
       throw new ConvexError("You already have an overlapping pending request for this tool");
     }
 
-    return await ctx.db.insert("requests", {
+    const requestId = await ctx.db.insert("requests", {
       listingId: listing._id,
       ownerId: listing.ownerId,
       borrowerId: borrower._id,
@@ -137,6 +138,15 @@ export const create = mutation({
       endDate: args.endDate,
       status: "pending",
     });
+    await writeNotificationEvent(ctx, {
+      requestId,
+      eventType: "request_created",
+      recipientId: listing.ownerId,
+      toolName: listing.name,
+      startDate: args.startDate,
+      endDate: args.endDate,
+    });
+    return requestId;
   },
 });
 
@@ -162,6 +172,14 @@ export const approve = mutation({
     }
 
     await ctx.db.patch("requests", id, { status: "approved" });
+    await writeNotificationEvent(ctx, {
+      requestId: id,
+      eventType: "approved",
+      recipientId: request.borrowerId,
+      toolName: listing.name,
+      startDate: request.startDate,
+      endDate: request.endDate,
+    });
     return null;
   },
 });
@@ -175,6 +193,15 @@ export const decline = mutation({
     if (request.ownerId !== user._id) throw new ConvexError("Not allowed");
     if (request.status !== "pending") throw new ConvexError("Only pending requests can be declined");
     await ctx.db.patch("requests", id, { status: "declined" });
+    const listing = await ctx.db.get("listings", request.listingId);
+    await writeNotificationEvent(ctx, {
+      requestId: id,
+      eventType: "declined",
+      recipientId: request.borrowerId,
+      toolName: listing?.name ?? "Removed tool",
+      startDate: request.startDate,
+      endDate: request.endDate,
+    });
     return null;
   },
 });
@@ -188,6 +215,15 @@ export const markReturned = mutation({
     if (request.ownerId !== user._id) throw new ConvexError("Not allowed");
     if (request.status !== "approved") throw new ConvexError("Only approved loans can be returned");
     await ctx.db.patch("requests", id, { status: "returned" });
+    const listing = await ctx.db.get("listings", request.listingId);
+    await writeNotificationEvent(ctx, {
+      requestId: id,
+      eventType: "returned",
+      recipientId: request.borrowerId,
+      toolName: listing?.name ?? "Removed tool",
+      startDate: request.startDate,
+      endDate: request.endDate,
+    });
     return null;
   },
 });

@@ -6,6 +6,7 @@ import { category, condition } from "./schema";
 import { requireOwnListing, requireUser } from "./lib/auth";
 import { hasStartedApprovedLoan } from "./lib/availability";
 import { isUtcCalendarDay, todayUtcMidnightInNairobi } from "./lib/dates";
+import { writeNotificationEvent } from "./lib/automationEvents";
 
 const fields = { name: v.string(), category, condition, description: v.string() };
 
@@ -153,6 +154,8 @@ export const remove = mutation({
   returns: v.null(),
   handler: async (ctx, { id }) => {
     await requireOwnListing(ctx, id, true);
+    const listing = await ctx.db.get("listings", id);
+    if (!listing) throw new ConvexError("Listing not found");
     const active = await ctx.db
       .query("requests")
       .withIndex("by_listing_status", (q) => q.eq("listingId", id).eq("status", "approved"))
@@ -162,7 +165,17 @@ export const remove = mutation({
       .query("requests")
       .withIndex("by_listing_status", (q) => q.eq("listingId", id).eq("status", "pending"))
       .collect();
-    for (const r of pending) await ctx.db.patch(r._id, { status: "declined" });
+    for (const r of pending) {
+      await ctx.db.patch("requests", r._id, { status: "declined" });
+      await writeNotificationEvent(ctx, {
+        requestId: r._id,
+        eventType: "declined",
+        recipientId: r.borrowerId,
+        toolName: listing.name,
+        startDate: r.startDate,
+        endDate: r.endDate,
+      });
+    }
     await ctx.db.patch(id, { removed: true });
     return null;
   },

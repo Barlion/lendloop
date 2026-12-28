@@ -1,0 +1,32 @@
+{
+  "name": "LendLoop - Automation error handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "17282936-69e8-4b18-8319-27120f301873",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "for (const item of $input.all()) { console.error(JSON.stringify({ workflow: item.json.workflow?.name, executionId: item.json.execution?.id, lastNode: item.json.execution?.lastNodeExecuted, message: item.json.execution?.error?.message ?? item.json.trigger?.error?.message ?? 'Unknown workflow failure' })); }\nreturn $input.all();"
+      },
+      "id": "5260c4fc-c05b-49b5-85c6-c09fb229586d",
+      "name": "Log workflow failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 0]
+    }
+  ],
+  "connections": {
+    "Error Trigger": { "main": [[{ "node": "Log workflow failure", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "versionId": "7f290bfa-65bc-49cf-8321-8cc227623908",
+  "id": "lendloop-error-handler",
+  "tags": []
+}

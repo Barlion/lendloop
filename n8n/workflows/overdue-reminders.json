@@ -1,0 +1,184 @@
+{
+  "name": "LendLoop - Daily overdue reminders",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "days", "triggerAtHour": 3, "triggerAtMinute": 15 }] } },
+      "id": "1b804eb4-5d07-4bd5-a1ee-1317e84a0343",
+      "name": "Daily at 03:15 Nairobi",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update('', 'utf8').digest('hex');\nreturn [{ json: { url: $env.LENDLOOP_CONVEX_SITE_URL + '/automation/overdue', timestamp, signature } }];"
+      },
+      "id": "25c6c412-e7cb-4dbb-adcb-1f80567baaa1",
+      "name": "Sign overdue GET",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] },
+        "options": { "response": { "response": { "responseFormat": "text", "includeResponseHeadersAndStatus": true } } }
+      },
+      "id": "8434a871-5804-4ef0-8ba1-4516ec4f0315",
+      "name": "Get overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [440, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst response = $input.first().json;\nconst raw = String(response.body ?? '');\nconst headers = response.headers ?? {};\nconst timestamp = String(headers['x-lendloop-timestamp'] ?? '');\nconst signature = String(headers['x-lendloop-signature'] ?? '').replace(/^sha256=/, '');\nconst now = Date.now();\nlet valid = Number(response.statusCode) === 200 && /^\\d{13}$/.test(timestamp) && now - Number(timestamp) <= 300000 && Number(timestamp) - now <= 300000 && /^[0-9a-f]{64}$/i.test(signature);\nif (valid) { const expected = crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(raw, 'utf8').digest(); const actual = Buffer.from(signature, 'hex'); valid = actual.length === expected.length && crypto.timingSafeEqual(actual, expected); }\nif (!valid) throw new Error('Invalid or stale Convex response signature');\nconst parsed = JSON.parse(raw);\nif (!Array.isArray(parsed.loans)) throw new Error('Invalid overdue response payload');\nreturn parsed.loans.map((loan) => ({ json: loan }));"
+      },
+      "id": "0ab60e30-a088-45c9-aa2f-5125fd2c9759",
+      "name": "Verify raw overdue response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\nconst loan = $input.item.json;\nif (!loan.recipientEmail) throw new Error('Overdue loan owner has no email address');\nconst rawBody = JSON.stringify({ requestId: loan.requestId, date: loan.date });\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(rawBody, 'utf8').digest('hex');\nreturn { json: { ...loan, url: $env.LENDLOOP_CONVEX_SITE_URL + '/automation/reminders/claim', claimBody: rawBody, timestamp, signature } };"
+      },
+      "id": "c9e35e1c-faa6-4fd0-8105-193591acfa4b",
+      "name": "Sign reminder claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [
+          { "name": "content-type", "value": "application/json" },
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.claimBody }}",
+        "options": { "response": { "response": { "responseFormat": "text", "includeResponseHeadersAndStatus": true } } }
+      },
+      "id": "40406540-e818-4f1f-80b1-5272fec6058d",
+      "name": "Claim this daily reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1100, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\nconst response = $input.item.json;\nconst raw = String(response.body ?? '');\nconst headers = response.headers ?? {};\nconst timestamp = String(headers['x-lendloop-timestamp'] ?? '');\nconst signature = String(headers['x-lendloop-signature'] ?? '').replace(/^sha256=/, '');\nconst now = Date.now();\nlet valid = Number(response.statusCode) === 200 && /^\\d{13}$/.test(timestamp) && now - Number(timestamp) <= 300000 && Number(timestamp) - now <= 300000 && /^[0-9a-f]{64}$/i.test(signature);\nif (valid) { const expected = crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(raw, 'utf8').digest(); const actual = Buffer.from(signature, 'hex'); valid = actual.length === expected.length && crypto.timingSafeEqual(actual, expected); }\nif (!valid) throw new Error('Invalid or stale reminder claim response');\nreturn { json: { ...$('Sign reminder claim').item.json, claimed: JSON.parse(raw).claimed === true } };"
+      },
+      "id": "ec863792-fad0-43d1-8b93-c8f456729ec7",
+      "name": "Verify reminder claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $json.claimed }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "52fbc1ef-0344-4cfc-9757-a596332ad691",
+      "name": "First reminder today?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1540, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const loan = $input.item.json;\nif ($env.LENDLOOP_TEST_FAIL_SENDS === 'true') throw new Error('simulated reminder delivery failure');\nconsole.log(JSON.stringify({ reminder: 'mock', requestId: loan.requestId, recipientEmail: loan.recipientEmail, toolName: loan.toolName, startDate: loan.startDate, endDate: loan.endDate }));\nreturn { json: loan };"
+      },
+      "id": "1f5f4d32-e9e0-4a4b-a0b0-6f06be10ae6c",
+      "name": "Mock overdue reminder send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, -100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\nconst loan = $input.item.json;\nconst rawBody = JSON.stringify({ requestId: loan.requestId, date: loan.date, result: 'sent' });\nconst timestamp = String(Date.now());\nconst signature = 'sha256=' + crypto.createHmac('sha256', $env.N8N_HMAC_SECRET).update(timestamp + '.').update(rawBody, 'utf8').digest('hex');\nreturn { json: { url: $env.LENDLOOP_CONVEX_SITE_URL + '/automation/reminders/result', rawBody, timestamp, signature } };"
+      },
+      "id": "7c345d4f-ec53-4c89-a578-8753e6f76df9",
+      "name": "Sign reminder result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, -100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [
+          { "name": "content-type", "value": "application/json" },
+          { "name": "x-lendloop-timestamp", "value": "={{ $json.timestamp }}" },
+          { "name": "x-lendloop-signature", "value": "={{ $json.signature }}" }
+        ] },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": { "response": { "response": { "responseFormat": "text", "includeResponseHeadersAndStatus": true } } }
+      },
+      "id": "cfcb3510-2acc-4eed-82c1-f491b5c8ad23",
+      "name": "Write reminder result to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [2200, -100],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    }
+  ],
+  "connections": {
+    "Daily at 03:15 Nairobi": { "main": [[{ "node": "Sign overdue GET", "type": "main", "index": 0 }]] },
+    "Sign overdue GET": { "main": [[{ "node": "Get overdue loans", "type": "main", "index": 0 }]] },
+    "Get overdue loans": { "main": [[{ "node": "Verify raw overdue response", "type": "main", "index": 0 }]] },
+    "Verify raw overdue response": { "main": [[{ "node": "Sign reminder claim", "type": "main", "index": 0 }]] },
+    "Sign reminder claim": { "main": [[{ "node": "Claim this daily reminder", "type": "main", "index": 0 }]] },
+    "Claim this daily reminder": { "main": [[{ "node": "Verify reminder claim", "type": "main", "index": 0 }]] },
+    "Verify reminder claim": { "main": [[{ "node": "First reminder today?", "type": "main", "index": 0 }]] },
+    "First reminder today?": { "main": [[{ "node": "Mock overdue reminder send", "type": "main", "index": 0 }], []] },
+    "Mock overdue reminder send": { "main": [[{ "node": "Sign reminder result", "type": "main", "index": 0 }]] },
+    "Sign reminder result": { "main": [[{ "node": "Write reminder result to Convex", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "timezone": "Africa/Nairobi", "errorWorkflow": "lendloop-error-handler" },
+  "active": false,
+  "versionId": "8c3d863a-72f2-4c0e-9cc2-95d41fc6411a",
+  "id": "lendloop-overdue-reminders",
+  "tags": []
+}

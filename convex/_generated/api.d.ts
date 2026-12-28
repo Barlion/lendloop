@@ -8,9 +8,14 @@
  * @module
  */
 
+import type * as automation from "../automation.js";
+import type * as http from "../http.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_automationEvents from "../lib/automationEvents.js";
 import type * as lib_availability from "../lib/availability.js";
 import type * as lib_dates from "../lib/dates.js";
+import type * as lib_hmac from "../lib/hmac.js";
+import type * as lib_httpSigning from "../lib/httpSigning.js";
 import type * as listings from "../listings.js";
 import type * as publicListings from "../publicListings.js";
 import type * as requests from "../requests.js";
@@ -23,9 +28,14 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  automation: typeof automation;
+  http: typeof http;
   "lib/auth": typeof lib_auth;
+  "lib/automationEvents": typeof lib_automationEvents;
   "lib/availability": typeof lib_availability;
   "lib/dates": typeof lib_dates;
+  "lib/hmac": typeof lib_hmac;
+  "lib/httpSigning": typeof lib_httpSigning;
   listings: typeof listings;
   publicListings: typeof publicListings;
   requests: typeof requests;
