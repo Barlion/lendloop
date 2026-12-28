@@ -186,4 +186,4 @@ flowchart LR
 
 ## Deployment outline
 
-See [PRODUCTION.md](./PRODUCTION.md) for production architecture, AWS mapping, and deployment order. No deployed environment is configured by this repository.
+See [PRODUCTION.md](./PRODUCTION.md) for the Vercel deploy runbook, production architecture and AWS mapping. No Vercel project or production environment is connected/configured by this repository yet.
