@@ -70,8 +70,32 @@ describe("listing permissions", () => {
 
     await admin.mutation(api.listings.remove, { id: listingId });
     const listing = await t.run(async (ctx) => ctx.db.get(listingId));
+    const audit = await t.run(async (ctx) => ctx.db
+      .query("auditLogs")
+      .withIndex("by_created_at")
+      .unique());
     expect(adminId).toBeTruthy();
     expect(listing?.removed).toBe(true);
+    expect(audit).toMatchObject({ actorId: adminId, action: "listing_removed", listingId });
+  });
+
+  it("rate limits listing creation per authenticated user", async () => {
+    const t = convexTest(schema, modules);
+    const user = t.withIdentity({ name: "Fast Lister", tokenIdentifier: "clerk|fast-lister" });
+    await user.mutation(api.users.store, {});
+
+    for (let i = 0; i < 5; i += 1) {
+      await user.mutation(api.listings.create, { ...listingInput, name: `Tool ${i + 1}` });
+    }
+    await expect(user.mutation(api.listings.create, { ...listingInput, name: "Tool 6" }))
+      .rejects.toThrow("Hourly listing limit reached");
+
+    const counter = await t.run((ctx) => ctx.db.query("rateLimits").withIndex("by_key").unique());
+    expect(counter?.count).toBe(5);
+
+    const otherUser = t.withIdentity({ name: "Other Lister", tokenIdentifier: "clerk|other-lister" });
+    await otherUser.mutation(api.users.store, {});
+    await expect(otherUser.mutation(api.listings.create, listingInput)).resolves.toBeTruthy();
   });
 
   it("does not accept a client-selected role during registration", async () => {
@@ -192,13 +216,26 @@ describe("listing permissions", () => {
     await owner.mutation(api.users.store, {});
     await other.mutation(api.users.store, {});
 
-    const browseRows = await owner.query(api.listings.browse, { today: Date.UTC(2027, 0, 10) });
-    const mine = await owner.query(api.listings.myListings, { today: Date.UTC(2027, 0, 10) });
-    const others = await other.query(api.listings.myListings, { today: Date.UTC(2027, 0, 10) });
+    const today = todayUtcMidnightInNairobi();
+    const browseRows = await owner.query(api.listings.browse, { today });
+    const mine = await owner.query(api.listings.myListings, { today });
+    const others = await other.query(api.listings.myListings, { today });
 
     expect(browseRows.find((listing) => listing.id === listingId)?.available).toBe(true);
     expect(mine).toMatchObject([{ id: listingId, available: true }]);
     expect(others).toEqual([]);
     expect(ownerId).toBeTruthy();
+  });
+
+  it("rejects caller-selected dates that could falsify availability", async () => {
+    const t = convexTest(schema, modules);
+    const owner = t.withIdentity({ name: "Owner", tokenIdentifier: "clerk|owner" });
+    await owner.mutation(api.users.store, {});
+    const forgedDay = todayUtcMidnightInNairobi() + 30 * 86_400_000;
+
+    await expect(owner.query(api.listings.browse, { today: forgedDay }))
+      .rejects.toThrow("Availability date must be Nairobi today");
+    await expect(owner.query(api.listings.myListings, { today: forgedDay }))
+      .rejects.toThrow("Availability date must be Nairobi today");
   });
 });

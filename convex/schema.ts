@@ -77,4 +77,19 @@ export default defineSchema({
     sentAt: v.optional(v.number()),
     lastError: v.optional(v.string()),
   }).index("by_key", ["key"]).index("by_request", ["requestId"]),
+
+  // One reusable fixed-window counter per user and operation.
+  rateLimits: defineTable({
+    key: v.string(),
+    windowStart: v.number(),
+    count: v.number(),
+  }).index("by_key", ["key"]),
+
+  // Admin changes are recorded in the same transaction as the change.
+  auditLogs: defineTable({
+    actorId: v.id("users"),
+    action: v.union(v.literal("listing_removed"), v.literal("lender_trusted")),
+    listingId: v.id("listings"),
+    createdAt: v.number(),
+  }).index("by_created_at", ["createdAt"]),
 });

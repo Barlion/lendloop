@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { formatCategory } from "@/app/tool-list";
+import { ActivityList } from "@/app/activity-list";
 
 type RequestView = "mine" | "incoming";
 
@@ -53,6 +54,7 @@ export function RequestViews({ view }: { view: RequestView }) {
                 <h3>{request.listingName}</h3>
                 <p>{formatCategory(request.category)} · {view === "mine" ? "Lender" : "Borrower"}: {request.otherUserName}</p>
                 <p>{formatDate(request.startDate)} to {formatDate(request.endDate)} inclusive</p>
+                <ActivityList activity={request.activity} />
               </div>
               {view === "incoming" && request.status === "pending" && (
                 <div className="item-actions">

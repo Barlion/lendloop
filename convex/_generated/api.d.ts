@@ -16,6 +16,7 @@ import type * as lib_availability from "../lib/availability.js";
 import type * as lib_dates from "../lib/dates.js";
 import type * as lib_hmac from "../lib/hmac.js";
 import type * as lib_httpSigning from "../lib/httpSigning.js";
+import type * as lib_rateLimit from "../lib/rateLimit.js";
 import type * as listings from "../listings.js";
 import type * as publicListings from "../publicListings.js";
 import type * as requests from "../requests.js";
@@ -36,6 +37,7 @@ declare const fullApi: ApiFromModules<{
   "lib/dates": typeof lib_dates;
   "lib/hmac": typeof lib_hmac;
   "lib/httpSigning": typeof lib_httpSigning;
+  "lib/rateLimit": typeof lib_rateLimit;
   listings: typeof listings;
   publicListings: typeof publicListings;
   requests: typeof requests;

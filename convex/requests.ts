@@ -8,6 +8,7 @@ import { category } from "./schema";
 import { requireUser } from "./lib/auth";
 import { hasStartedApprovedLoan } from "./lib/availability";
 import { isUtcCalendarDay, todayUtcMidnightInNairobi } from "./lib/dates";
+import { consumeRateLimit } from "./lib/rateLimit";
 
 const status = v.union(
   v.literal("pending"),
@@ -17,6 +18,11 @@ const status = v.union(
 );
 
 const requestId = v.id("requests");
+const activityRow = v.object({
+  label: v.string(),
+  status: v.string(),
+  occurredAt: v.number(),
+});
 const viewRow = v.object({
   id: requestId,
   listingName: v.string(),
@@ -25,6 +31,7 @@ const viewRow = v.object({
   startDate: v.number(),
   endDate: v.number(),
   status,
+  activity: v.array(activityRow),
 });
 
 const adminLoanRow = v.object({
@@ -38,12 +45,38 @@ const adminLoanRow = v.object({
   startDate: v.number(),
   endDate: v.number(),
   status,
+  activity: v.array(activityRow),
 });
 
 async function requireAdmin(ctx: QueryCtx) {
   const user = await requireUser(ctx);
   if (user.role !== "admin") throw new ConvexError("Not allowed");
   return user;
+}
+
+async function recentAutomationActivity(ctx: QueryCtx, id: Id<"requests">) {
+  const events = await ctx.db
+    .query("automationEvents")
+    .withIndex("by_request", (q) => q.eq("requestId", id))
+    .order("desc")
+    .take(5);
+  const reminders = await ctx.db
+    .query("reminders")
+    .withIndex("by_request", (q) => q.eq("requestId", id))
+    .order("desc")
+    .take(5);
+  return [
+    ...events.map((event) => ({
+      label: `${event.eventType.replaceAll("_", " ")} notification`,
+      status: event.status,
+      occurredAt: event.sentAt ?? event.createdAt,
+    })),
+    ...reminders.map((reminder) => ({
+      label: "overdue reminder",
+      status: reminder.status,
+      occurredAt: reminder.sentAt ?? reminder.claimedAt,
+    })),
+  ].sort((a, b) => b.occurredAt - a.occurredAt).slice(0, 5);
 }
 
 async function hasApprovedOverlap(
@@ -129,6 +162,7 @@ export const create = mutation({
     if (await hasDuplicatePendingRequest(ctx, listing._id, borrower._id, args.startDate, args.endDate)) {
       throw new ConvexError("You already have an overlapping pending request for this tool");
     }
+    await consumeRateLimit(ctx, borrower._id, "request");
 
     const requestId = await ctx.db.insert("requests", {
       listingId: listing._id,
@@ -241,6 +275,7 @@ export const myRequests = query({
     return await Promise.all(requests.map(async (request) => {
       const listing = await ctx.db.get("listings", request.listingId);
       const owner = await ctx.db.get("users", request.ownerId);
+      const activity = await recentAutomationActivity(ctx, request._id);
       return {
         id: request._id,
         listingName: listing?.name ?? "Removed tool",
@@ -249,6 +284,7 @@ export const myRequests = query({
         startDate: request.startDate,
         endDate: request.endDate,
         status: request.status,
+        activity,
       };
     }));
   },
@@ -267,6 +303,7 @@ export const incoming = query({
     return await Promise.all(requests.map(async (request) => {
       const listing = await ctx.db.get("listings", request.listingId);
       const borrower = await ctx.db.get("users", request.borrowerId);
+      const activity = await recentAutomationActivity(ctx, request._id);
       return {
         id: request._id,
         listingName: listing?.name ?? "Removed tool",
@@ -275,6 +312,7 @@ export const incoming = query({
         startDate: request.startDate,
         endDate: request.endDate,
         status: request.status,
+        activity,
       };
     }));
   },
@@ -290,6 +328,7 @@ export const adminLoans = query({
       const listing = await ctx.db.get("listings", request.listingId);
       const lender = await ctx.db.get("users", request.ownerId);
       const borrower = await ctx.db.get("users", request.borrowerId);
+      const activity = await recentAutomationActivity(ctx, request._id);
       return {
         id: request._id,
         listingId: request.listingId,
@@ -301,6 +340,41 @@ export const adminLoans = query({
         startDate: request.startDate,
         endDate: request.endDate,
         status: request.status,
+        activity,
+      };
+    }));
+    return { ...result, page };
+  },
+});
+
+const auditAction = v.union(v.literal("listing_removed"), v.literal("lender_trusted"));
+const auditRow = v.object({
+  id: v.id("auditLogs"),
+  action: auditAction,
+  actorName: v.string(),
+  listingName: v.string(),
+  createdAt: v.number(),
+});
+
+export const adminAuditLog = query({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(auditRow),
+  handler: async (ctx, { paginationOpts }) => {
+    await requireAdmin(ctx);
+    const result = await ctx.db
+      .query("auditLogs")
+      .withIndex("by_created_at")
+      .order("desc")
+      .paginate(paginationOpts);
+    const page = await Promise.all(result.page.map(async (record) => {
+      const actor = await ctx.db.get("users", record.actorId);
+      const listing = await ctx.db.get("listings", record.listingId);
+      return {
+        id: record._id,
+        action: record.action,
+        actorName: actor?.name ?? "Former user",
+        listingName: listing?.name ?? "Removed tool",
+        createdAt: record.createdAt,
       };
     }));
     return { ...result, page };
@@ -311,13 +385,19 @@ export const markLenderTrusted = mutation({
   args: { listingId: v.id("listings") },
   returns: v.null(),
   handler: async (ctx, { listingId }) => {
-    await requireAdmin(ctx);
+    const admin = await requireAdmin(ctx);
     const listing = await ctx.db.get("listings", listingId);
     if (!listing) throw new ConvexError("Listing not found");
     const lender = await ctx.db.get("users", listing.ownerId);
     if (!lender) throw new ConvexError("Lender not found");
     if (!lender.trustedLender) {
       await ctx.db.patch("users", lender._id, { trustedLender: true });
+      await ctx.db.insert("auditLogs", {
+        actorId: admin._id,
+        action: "lender_trusted",
+        listingId,
+        createdAt: Date.now(),
+      });
     }
     return null;
   },

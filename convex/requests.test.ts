@@ -86,6 +86,40 @@ describe("loan requests and permissions", () => {
       .rejects.toThrow("User not registered");
   });
 
+  it("rate limits valid request creation per borrower", async () => {
+    const t = convexTest(schema, modules);
+    const { listingId, ownerId } = await seedScenario(t);
+    const borrower = as(t, "clerk|loan-borrower");
+    const listingIds = await t.run(async (ctx) => {
+      const more = await Promise.all(Array.from({ length: 10 }, (_, index) => ctx.db.insert("listings", {
+        ownerId,
+        name: `Tool ${index + 1}`,
+        category: "other",
+        condition: "good",
+        description: "Test tool",
+        removed: false,
+      })));
+      return [listingId, ...more];
+    });
+    const today = todayUtcMidnightInNairobi();
+
+    for (const id of listingIds.slice(0, 10)) {
+      await borrower.mutation(api.requests.create, {
+        listingId: id,
+        startDate: today + 10 * day,
+        endDate: today + 10 * day,
+      });
+    }
+    await expect(borrower.mutation(api.requests.create, {
+      listingId: listingIds[10]!,
+      startDate: today + 10 * day,
+      endDate: today + 10 * day,
+    })).rejects.toThrow("Hourly request limit reached");
+
+    const counter = await t.run((ctx) => ctx.db.query("rateLimits").withIndex("by_key").unique());
+    expect(counter?.count).toBe(10);
+  });
+
   it("rejects self-borrowing, past starts, non-calendar dates, and reversed ranges", async () => {
     const t = convexTest(schema, modules);
     const { listingId, ownerId } = await seedScenario(t);
@@ -510,13 +544,35 @@ describe("loan requests and permissions", () => {
     const t = convexTest(schema, modules);
     const { listingId, ownerId, borrowerId } = await seedScenario(t);
     const today = todayUtcMidnightInNairobi();
-    await seedRequest(t, {
+    const requestId = await seedRequest(t, {
       listingId,
       ownerId,
       borrowerId,
       startDate: today,
       endDate: today + day,
       status: "approved",
+    });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("automationEvents", {
+        requestId,
+        eventType: "approved",
+        recipientEmail: "borrower@example.test",
+        toolName: "Cordless drill",
+        startDate: today,
+        endDate: today + day,
+        status: "failed",
+        attempts: 3,
+        createdAt: Date.now() - day,
+        lastError: "private upstream diagnostic",
+      });
+      await ctx.db.insert("reminders", {
+        requestId,
+        key: `${requestId}:2026-12-27`,
+        date: "2026-12-27",
+        status: "sent",
+        claimedAt: Date.now() - day,
+        sentAt: Date.now() - 60_000,
+      });
     });
     const admin = as(t, "clerk|loan-admin");
     const owner = as(t, "clerk|loan-owner");
@@ -529,12 +585,20 @@ describe("loan requests and permissions", () => {
     })).rejects.toThrow("Not signed in");
     await expect(t.mutation(api.requests.markLenderTrusted, { listingId }))
       .rejects.toThrow("Not signed in");
+    await expect(t.query(api.requests.adminAuditLog, {
+      paginationOpts: { numItems: 10, cursor: null },
+    })).rejects.toThrow("Not signed in");
     await expect(borrower.query(api.requests.adminLoans, {
       paginationOpts: { numItems: 10, cursor: null },
     })).rejects.toThrow("Not allowed");
     await expect(borrower.query(api.listings.adminList, { today })).rejects.toThrow("Not allowed");
     await expect(borrower.mutation(api.requests.markLenderTrusted, { listingId }))
       .rejects.toThrow("Not allowed");
+    await expect(borrower.query(api.requests.adminAuditLog, {
+      paginationOpts: { numItems: 10, cursor: null },
+    })).rejects.toThrow("Not allowed");
+    await expect(admin.query(api.listings.adminList, { today: today + 30 * day }))
+      .rejects.toThrow("Availability date must be Nairobi today");
 
     const profile = await admin.query(api.users.me, {});
     const loans = await admin.query(api.requests.adminLoans, {
@@ -549,12 +613,21 @@ describe("loan requests and permissions", () => {
       lenderTrusted: false,
       borrowerName: "Loan Borrower",
       status: "approved",
+      activity: [
+        { label: "overdue reminder", status: "sent" },
+        { label: "approved notification", status: "failed" },
+      ],
     }]);
     expect(loans.page[0]).not.toHaveProperty("email");
     expect(loans.page[0]).not.toHaveProperty("tokenIdentifier");
+    expect(loans.page[0]?.activity).not.toContainEqual(expect.objectContaining({ lastError: expect.anything() }));
     expect(listings).toMatchObject([{ id: listingId, ownerName: "Loan Owner", trustedLender: false }]);
 
     await admin.mutation(api.requests.markLenderTrusted, { listingId });
+    const audit = await admin.query(api.requests.adminAuditLog, {
+      paginationOpts: { numItems: 10, cursor: null },
+    });
+    expect(audit.page).toMatchObject([{ action: "lender_trusted", actorName: "Admin Neighbour", listingName: "Cordless drill" }]);
     expect(await owner.query(api.users.me, {})).toEqual({ role: "user" });
     expect((await admin.query(api.listings.adminList, { today }))[0]?.trustedLender).toBe(true);
   });

@@ -95,6 +95,18 @@ select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-
 .status-returned { background: #e9edf3; color: #465c7c; }
 .signed-out-panel, .error-panel { max-width: 48rem; margin: 3rem auto; }
 .load-more { margin-top: 1rem; }
+.loan-activity { margin-top: .9rem; padding-top: .75rem; border-top: 1px solid #e6ebe3; }
+.loan-activity h4 { margin: 0 0 .4rem; color: #465341; font-size: .82rem; }
+.loan-activity p { font-size: .82rem; }
+.loan-activity ul { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.loan-activity li { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; color: #53604f; font-size: .78rem; }
+.loan-activity time { margin-left: auto; color: #687365; }
+.activity-status { padding: .1rem .35rem; border-radius: 999px; background: #eef1eb; font-size: .68rem; font-weight: 700; text-transform: capitalize; }
+.activity-sent { color: #315c38; background: #e4f1dc; }
+.activity-failed { color: #84463f; background: #f5e5e1; }
+.audit-list { display: grid; gap: .6rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.audit-list li { display: grid; gap: .2rem; padding: .7rem 0; border-top: 1px solid #e6ebe3; color: #53604f; font-size: .85rem; }
+.audit-list time { color: #687365; font-size: .78rem; }
 
 @media (min-width: 42rem) {
   .board-page { padding: 1.5rem 2rem; }

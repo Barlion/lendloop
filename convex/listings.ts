@@ -5,8 +5,9 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { category, condition } from "./schema";
 import { requireOwnListing, requireUser } from "./lib/auth";
 import { hasStartedApprovedLoan } from "./lib/availability";
-import { isUtcCalendarDay, todayUtcMidnightInNairobi } from "./lib/dates";
+import { requireCurrentNairobiDay, todayUtcMidnightInNairobi } from "./lib/dates";
 import { writeNotificationEvent } from "./lib/automationEvents";
+import { consumeRateLimit } from "./lib/rateLimit";
 
 const fields = { name: v.string(), category, condition, description: v.string() };
 
@@ -49,7 +50,7 @@ export const browse = query({
     available: v.boolean(),
   })),
   handler: async (ctx, { today }) => {
-    if (!isUtcCalendarDay(today)) throw new ConvexError("Today must be a UTC calendar date");
+    requireCurrentNairobiDay(today);
     const rows = await ctx.db
       .query("listings")
       .withIndex("by_removed", (q) => q.eq("removed", false))
@@ -74,7 +75,7 @@ export const myListings = query({
     available: v.boolean(),
   })),
   handler: async (ctx, { today }) => {
-    if (!isUtcCalendarDay(today)) throw new ConvexError("Today must be a UTC calendar date");
+    requireCurrentNairobiDay(today);
     const user = await requireUser(ctx);
     const rows = await ctx.db
       .query("listings")
@@ -108,7 +109,7 @@ export const adminList = query({
   handler: async (ctx, { today }) => {
     const admin = await requireUser(ctx);
     if (admin.role !== "admin") throw new ConvexError("Not allowed");
-    if (!isUtcCalendarDay(today)) throw new ConvexError("Today must be a UTC calendar date");
+    requireCurrentNairobiDay(today);
 
     const listings = await ctx.db
       .query("listings")
@@ -135,6 +136,7 @@ export const create = mutation({
   returns: v.id("listings"),
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await consumeRateLimit(ctx, user._id, "listing");
     return ctx.db.insert("listings", { ...args, ...clean(args), ownerId: user._id, removed: false });
   },
 });
@@ -153,6 +155,7 @@ export const remove = mutation({
   args: { id: v.id("listings") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
+    const actor = await requireUser(ctx);
     await requireOwnListing(ctx, id, true);
     const listing = await ctx.db.get("listings", id);
     if (!listing) throw new ConvexError("Listing not found");
@@ -177,6 +180,14 @@ export const remove = mutation({
       });
     }
     await ctx.db.patch(id, { removed: true });
+    if (actor.role === "admin") {
+      await ctx.db.insert("auditLogs", {
+        actorId: actor._id,
+        action: "listing_removed",
+        listingId: id,
+        createdAt: Date.now(),
+      });
+    }
     return null;
   },
 });
